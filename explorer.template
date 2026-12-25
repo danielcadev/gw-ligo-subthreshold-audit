@@ -1,0 +1,114 @@
+<header><div><h1>H1 and L1 signal explorer</h1><p>Five controls recovered · No blind pair passed the FAR cut</p></div></header>
+<main>
+<nav aria-label="Select analysis">
+<button data-mode="control" aria-pressed="true">Catalog controls</button>
+<button data-mode="veto" aria-pressed="false">Blind pairs after veto</button>
+<button data-mode="raw" aria-pressed="false">Raw blind pairs</button>
+<button data-mode="eff" aria-pressed="false">Injections</button>
+</nav>
+<section id="signals">
+<div class="pick">
+<label for="event">Inspect</label><select id="event"></select>
+<button id="prev" aria-label="Previous pair">Previous</button><button id="next">Next</button>
+</div>
+<div class="focus">
+<div>
+<div class="legend"><span class="h">H1 · Hanford</span><span class="l">L1 · Livingston</span></div>
+<canvas id="plot" role="img" aria-label="Matched-filter SNR against time relative to the H1 peak"></canvas>
+<input type="range" min="-102" max="102" value="0" id="cursor" aria-label="Time relative to H1 peak, in filter samples">
+<output id="values" for="cursor"></output>
+<p class="hint">Move the pointer over the traces or use the slider to read both detectors at one instant. The lines show matched-filter SNR for the selected template.</p>
+</div>
+<aside aria-live="polite" id="detail"></aside>
+</div>
+<h2 id="title"></h2>
+<p id="explain" class="hint"></p>
+<div id="list" class="scroll"></div>
+</section>
+<section id="eff" hidden>
+<h2>Recovery by injected strength</h2>
+<div class="pick"><label for="mass">Detector-frame chirp mass</label><select id="mass"></select></div>
+<p>Each row pools 40 in-bank trials, eight per slice. A time match requires both detector peaks within 50 ms of their injected arrivals. The dark bars count the subset that also passed the frozen false-alarm threshold.</p>
+<div class="scroll" id="cells"></div>
+<p class="hint">Ranges are descriptive 95% Wilson intervals. Trials reused real background strain. They have equal detector SNRs and do not sample the full range of source orientations.</p>
+</section>
+</main>
+<script>
+"use strict";
+const data=DATA_PLACEHOLDER;
+const $=id=>document.getElementById(id);
+const fix=(v,n=2)=>v.toFixed(n);
+let mode="control", rows=[], idx=0, rect;
+const el=$("plot"),ctx=el.getContext("2d");
+function draw(){
+ if(mode==="eff")return;
+ const r=rows[idx],w=el.clientWidth,h=el.clientHeight,scale=window.devicePixelRatio||1;
+ el.width=Math.round(w*scale);el.height=Math.round(h*scale);ctx.scale(scale,scale);
+ const W=w-66,H=h-71,top=29,l=43;
+ rect=[l,W];
+ const x=i=>l+(i+102)*W/204;
+ const step=Math.max(r.h[0],r.l[0])>10?5:1;
+ const max=step*Math.ceil((Math.max(...r.h[2],...r.l[2])+.1)/step);
+ const y=v=>top+H*(1-v/max);
+ function line(x1,y1,x2,y2,color){
+   ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1;ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();
+ }
+ ctx.fillStyle="#16344c";ctx.font="13px system-ui";ctx.textAlign="right";
+ ctx.fillText("SNR",l-5,15);
+ for(let i=0;i<=max;i+=step){
+   line(l,y(i),l+W,y(i),"#d5e2eb");ctx.fillText(i,l-8,y(i)+4);
+ }
+ ctx.textAlign="center";
+ for(let ms=-80;ms<=80;ms+=w<500?40:20){
+   const u=x(ms*1.024);
+   line(u,top,u,y(0),"#e1ebf1");ctx.fillText(ms,u,y(0)+16);
+ }
+ ctx.fillText("Time from the H1 peak (ms)",l+W/2,h-4);
+ const t=Number($("cursor").value);
+ line(x(t),top,x(t),y(0),"#16344c");
+ for(const [d,c] of [["h","#1264ad"],["l","#b44413"]]){
+   ctx.strokeStyle=c;ctx.lineWidth=2;ctx.beginPath();
+   r[d][2].forEach((v,i)=>ctx.lineTo(x(i-102),y(v)));ctx.stroke();
+   ctx.fillStyle=c;ctx.beginPath();ctx.arc(x(t),y(r[d][2][102+t]),4,0,7);ctx.fill();
+ }
+ $("values").innerHTML=fix(t*1000/1024)+" ms &nbsp; <span class=h>H1 "+fix(r.h[2][102+t])+"</span> &nbsp; <span class=l>L1 "+fix(r.l[2][102+t])+"</span>";
+}
+function select(i){
+ idx=(i+rows.length)%rows.length;
+ const r=rows[idx],b=data.bank[r.k],far=r.far;
+ $("event").selectedIndex=idx;$("cursor").value=0;
+ const items=[["H1 peak SNR",fix(r.h[0])],["L1 peak SNR",fix(r.l[0])],["Network SNR",fix(Math.hypot(r.h[0],r.l[0]))],["H1 − L1",fix(r.lag)+" ms"],["Reduced χ², H1 / L1",fix(r.h[1])+" / "+fix(r.l[1])],["Rank",fix(r.rank,4)]];
+ if(far)items.push(["FAR per day",fix(far)]);
+ $("detail").innerHTML="<h2>"+r.event+"</h2><dl>"+items.map(a=>"<dt>"+a[0]+"</dt><dd>"+a[1]+"</dd>").join("")+"</dl><p>Template "+r.k+" uses "+b[0]+" and "+b[1]+" solar masses, with aligned spin "+b[2]+".</p><p>"+(far?r.tail+" slide pairs reached this rank. "+(far<=1?"Passes":"Exceeds")+" the one-per-day FAR limit.":"Recovered within the catalog window. Controls are excluded from the blind search.")+"</p>";
+ document.querySelectorAll("#list button").forEach((b,j)=>b.setAttribute("aria-pressed",j===idx));
+ draw();
+}
+function switchMode(m){
+ mode=m;
+ document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.mode===m));
+ $("signals").hidden=m==="eff";$("eff").hidden=m!=="eff";
+ if(m==="eff"){efficiency();return}
+ rows=data.tracks.filter(r=>r.mode===m);
+ const control=m==="control";
+ $("event").replaceChildren(...rows.map((r,i)=>new Option((i+1)+". "+r.event+(control?"":" · Rank "+fix(r.rank,4)),i)));
+ $("title").textContent=control?"Five recovered mergers":rows.length+" zero-shift pairs";
+ $("explain").textContent=control?"Positive delay means H1 peaked later. The search allowed 12 ms. Select a slice to inspect its recovered merger.":"Slice names identify the nearby excluded merger. Rows are sorted by "+(m==="veto"?"reweighted":"raw")+" rank. The FAR uses the matching background over "+fix(data.days,3)+" effective days.";
+ $("list").innerHTML="<table><thead><tr><th>Slice</th><th>H1 peak GPS (s)</th><th>H1 SNR</th><th>L1 SNR</th><th>Lag (ms)</th><th>Rank</th>"+(control?"":"<th>FAR per day</th>")+"</tr></thead><tbody>"+rows.map((r,i)=>"<tr><td><button data-i='"+i+"'>"+r.event+"</button></td><td>"+fix(r.ref,6)+"</td><td>"+fix(r.h[0])+"</td><td>"+fix(r.l[0])+"</td><td>"+fix(r.lag)+"</td><td>"+fix(r.rank,4)+"</td>"+(control?"":"<td>"+fix(r.far)+"</td>")+"</tr>").join("")+"</tbody></table>";
+ $("list").scrollTop=0;select(0);
+}
+function efficiency(){
+ const pct=x=>fix(100*x,1)+"%";
+ const cell=(r,j)=>r[j]+"/"+r[3]+" · "+pct(r[j]/r[3])+"<br><small>"+pct(r[j+1])+" – "+pct(r[j+2])+"</small>";
+ $("cells").innerHTML="<table><thead><tr><th>Network SNR</th><th>Time match</th><th>Also passes FAR</th><th>Fraction of trials</th></tr></thead><tbody>"+data.eff.filter(r=>r[0]===Number($("mass").value)).map(r=>"<tr><td>"+r[2]+"</td><td>"+cell(r,4)+"</td><td>"+cell(r,7)+"</td><td><div style='min-width:145px;background:#edf3f8'><div style='background:#9bc8e6;width:"+pct(r[4]/r[3])+"'><div style='height:23px;background:#006e62;width:"+pct(r[7]/r[4])+"'></div></div></div></td></tr>").join("")+"</tbody></table>";
+}
+for(const r of data.eff.filter(r=>r[2]===6))$("mass").add(new Option(fix(r[1])+" solar masses",r[0]));
+$("mass").onchange=efficiency;
+$("list").onclick=e=>{if(e.target.dataset.i!==undefined){select(Number(e.target.dataset.i));$("event").focus();$("signals").scrollIntoView()}};
+$("event").onchange=e=>select(e.target.selectedIndex);
+$("prev").onclick=()=>select(idx-1);$("next").onclick=()=>select(idx+1);
+$("cursor").oninput=draw;
+el.onpointermove=e=>{if(rect){$("cursor").value=Math.round((e.offsetX-rect[0])*204/rect[1]-102);draw()}};
+window.onresize=draw;
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>switchMode(b.dataset.mode));
+switchMode("control");
+</script>
